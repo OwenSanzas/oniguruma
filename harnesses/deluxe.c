@@ -25,28 +25,8 @@ search(regex_t* reg, unsigned char* str, unsigned char* end)
   start = str;
   range = end;
   r = onig_search(reg, str, end, start, range, region, ONIG_OPTION_NONE);
-  if (r >= 0) {
-    int i;
-
-    fprintf(stdout, "match at %d  (%s)\n", r,
-            ONIGENC_NAME(onig_get_encoding(reg)));
-    for (i = 0; i < region->num_regs; i++) {
-      fprintf(stdout, "%d: (%d-%d)\n", i, region->beg[i], region->end[i]);
-    }
-  }
-  else if (r == ONIG_MISMATCH) {
-    fprintf(stdout, "search fail (%s)\n",
-            ONIGENC_NAME(onig_get_encoding(reg)));
-  }
-  else { /* error */
-    char s[ONIG_MAX_ERROR_MESSAGE_LEN];
-    onig_error_code_to_str((UChar* )s, r);
-    fprintf(stdout, "ERROR: %s\n", s);
-    fprintf(stdout, "  (%s)\n", ONIGENC_NAME(onig_get_encoding(reg)));
-    onig_region_free(region, 1 /* 1:free self, 0:free contents only */);
-    return -1;
-  }
-
+  /* All search outcomes (match, mismatch, error) are handled silently in
+   * fuzzing mode; we only need to free the region and return. */
   onig_region_free(region, 1 /* 1:free self, 0:free contents only */);
   return 0;
 }
@@ -80,15 +60,12 @@ exec_deluxe(OnigEncoding pattern_enc, OnigEncoding str_enc,
 
   r = onig_new_deluxe(&reg, pattern, pattern_end, &ci, &einfo);
   if (r != ONIG_NORMAL) {
-    char s[ONIG_MAX_ERROR_MESSAGE_LEN];
-    onig_error_code_to_str((UChar* )s, r, &einfo);
-    fprintf(stdout, "ERROR: %s\n", s);
     onig_end();
     return -1;
   }
 
   if (onigenc_is_valid_mbc_string(str_enc, str, end) != 0) {
-    r = search(reg, str, end);
+    search(reg, str, end);
   }
 
   onig_free(reg);
@@ -97,11 +74,10 @@ exec_deluxe(OnigEncoding pattern_enc, OnigEncoding str_enc,
 }
 
 #define PATTERN_SIZE 48 
-#define NUM_CONTROL_BYTES 1
+#define NUM_CONTROL_BYTES 2
 #define MIN_STR_SIZE  2
 int LLVMFuzzerTestOneInput(const uint8_t * Data, size_t Size)
 {
-  int r;
   size_t remaining_size;
   unsigned char *data;
   unsigned char pat_encoding_choice;
@@ -166,12 +142,17 @@ int LLVMFuzzerTestOneInput(const uint8_t * Data, size_t Size)
 
   // copy first PATTERN_SIZE bytes off to be the pattern
   pattern = (unsigned char *)malloc(PATTERN_SIZE);
+  if (pattern == NULL) return 0;
   memcpy(pattern, data, PATTERN_SIZE);
   pattern_end = pattern + PATTERN_SIZE;
   data += PATTERN_SIZE;
   remaining_size -= PATTERN_SIZE;
 
   str = (unsigned char*)malloc(remaining_size);
+  if (str == NULL) {
+    free(pattern);
+    return 0;
+  }
   memcpy(str, data, remaining_size);
   str_end = str + remaining_size;
 
@@ -179,12 +160,15 @@ int LLVMFuzzerTestOneInput(const uint8_t * Data, size_t Size)
   pattern_enc = encodings[pat_encoding_choice % num_encodings];
   str_enc = encodings[str_encoding_choice % num_encodings];
 
-  r = exec_deluxe(pattern_enc, str_enc, ONIG_OPTION_NONE, (char *)pattern, (char *)pattern_end, (char *)str, (char *)str_end);
+  exec_deluxe(pattern_enc, str_enc, ONIG_OPTION_NONE, (char *)pattern, (char *)pattern_end, (char *)str, (char *)str_end);
 
   free(pattern);
   free(str);
 
-  return r;
+  // P1 fix: always return 0. The original forwarded exec_deluxe()'s
+  // return value (-1 on compile error) directly, causing LibFuzzer to
+  // treat normal error inputs as fatal.
+  return 0;
 }
 
 
